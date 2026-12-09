@@ -1,67 +1,97 @@
-from collections import defaultdict, deque
+from collections import deque
 from pathlib import Path
-import runpy
 
 import pytest
 
+from program_loader import load_program
+
 
 RUBRIC = {
-    "test_menu_and_list_setup": ("Basic", "Menu and List Setup", 2),
-    "test_adding_items": ("Basic", "Adding Items", 3),
-    "test_adding_through_menu": ("Basic", "Adding Items", 3),
-    "test_removing_items": ("Basic", "Removing Items", 3),
-    "test_removing_through_menu": ("Basic", "Removing Items", 3),
-    "test_displaying_the_list": ("Basic", "Displaying the List", 2),
-    "test_undo": ("Basic", "Undo", 4),
-    "test_undo_through_menu": ("Basic", "Undo", 4),
-    "test_exiting": ("Basic", "Exiting", 2),
-    "test_replacing_items": ("Advanced", "Replacing Items", 1),
-    "test_completing_items": ("Advanced", "Completing Items", 1),
-    "test_viewing_lists": ("Advanced", "Viewing Lists", 1),
-    "test_validation_and_error_handling": ("Advanced", "Validation and Error Handling", 1),
+    "basic": {
+        "Adding Items": (2, ('test_adding_items',)),
+        "Removing Items": (2, ('test_removing_items',)),
+        "Displaying the List": (2, ('test_displaying_the_list',)),
+        "Saving the List": (2, ('test_saving_the_list',)),
+        "Restoring the List": (2, ('test_restoring_the_list',)),
+        "Menu and List Setup": (1, ('test_menu_and_list_setup',)),
+        "Adding Through the Menu": (1, ('test_adding_through_menu',)),
+        "Removing Through the Menu": (1, ('test_removing_through_menu',)),
+        "Undo Through the Menu": (2, ('test_undo_through_menu',)),
+        "Exiting": (1, ('test_exiting',)),
+    },
+    "advanced": {
+        "Replace Item": (1, ("test_replacing_items", "test_replacing_through_menu")),
+        "Complete Item": (1, ("test_completing_items", "test_undoing_completion")),
+        "Separate List View": (1, ("test_viewing_lists",)),
+        "Input Validation and Error Handling": (1, ("test_invalid_menu_choice", "test_validation_and_error_handling")),
+    },
 }
+
+
+def rubric_key(nodeid):
+    path, _, test = nodeid.partition("::")
+    return Path(path).stem.removeprefix("test_"), test.partition("[")[0]
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = yield
-    criterion = RUBRIC.get(item.name.split("[", 1)[0])
-    if criterion and report.failed and report.when in ("setup", "call"):
-        level, title, marks = criterion
-        unit = "mark" if marks == 1 else "marks"
-        report.sections.append(("RUBRIC", f"{level} — {title} ({marks} {unit})"))
+    level, test = rubric_key(item.nodeid)
+    if report.failed:
+        for title, (marks, tests) in RUBRIC.get(level, {}).items():
+            if test in tests:
+                unit = "mark" if marks == 1 else "marks"
+                report.sections.append(("RUBRIC", f"{level.title()} — {title} ({marks} {unit})"))
     return report
 
 
+@pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_terminal_summary(terminalreporter):
-    failures_by_criterion = defaultdict(set)
-    for outcome in ("failed", "error"):
+    result = yield
+    reports = {}
+    for outcome in ("passed", "failed", "error", "skipped", "xfailed", "xpassed"):
         for report in terminalreporter.stats.get(outcome, ()):
-            for section, criterion in report.sections:
-                if section == "RUBRIC":
-                    failures_by_criterion[criterion].add(report.nodeid)
+            reports.setdefault(rubric_key(report.nodeid), []).append(report)
 
-    if failures_by_criterion:
-        terminalreporter.section("Rubric criteria to review")
-        for criterion, cases in sorted(failures_by_criterion.items()):
-            terminalreporter.write_line(criterion)
-            for case in sorted(cases):
-                terminalreporter.write_line(f"  {case}")
-
-
-def load_program(level):
-    path = Path(__file__).resolve().parents[1] / level / "main.py"
-    return runpy.run_path(str(path))
+    deselected = {rubric_key(item.nodeid) for item in terminalreporter.stats.get("deselected", ())}
+    terminalreporter.section("RUBRIC")
+    for level, criteria in RUBRIC.items():
+        if not any(key[0] == level for key in reports):
+            continue
+        terminalreporter.write_line(level.title())
+        earned = 0
+        available = 0
+        complete_suite = True
+        for title, (marks, tests) in criteria.items():
+            keys = [(level, test) for test in tests]
+            cases = [report for key in keys for report in reports.get(key, ())]
+            available += marks
+            if not cases or any(key not in reports or key in deselected for key in keys):
+                complete_suite = False
+                terminalreporter.write_line(f"  INCOMPLETE  {title}: —/{marks}")
+                continue
+            passed = all(report.passed and not getattr(report, "wasxfail", False) for report in cases)
+            points = marks if passed else 0
+            earned += points
+            status = "PASS" if passed else "REVIEW"
+            terminalreporter.write_line(f"  {status}  {title}: {points:g}/{marks:g}")
+        if complete_suite:
+            terminalreporter.write_line(f"  {level.title()} total: {earned:g}/{available:g}")
+    return result
 
 
 @pytest.fixture
-def basic():
-    return load_program("basic")
+def basic(monkeypatch, capsys):
+    program = load_program("basic", monkeypatch)
+    capsys.readouterr()
+    return vars(program)
 
 
 @pytest.fixture
-def advanced():
-    return load_program("advanced")
+def advanced(monkeypatch, capsys):
+    program = load_program("advanced", monkeypatch)
+    capsys.readouterr()
+    return vars(program)
 
 
 @pytest.fixture
@@ -74,10 +104,10 @@ def function():
     return get
 
 @pytest.fixture
-def run_menu(function, capsys, monkeypatch):
+def run_menu(capsys, monkeypatch):
     import re
 
-    def run(namespace, *steps):
+    def run(level, *steps):
         pending = deque(steps)
         screens = []
 
@@ -94,16 +124,13 @@ def run_menu(function, capsys, monkeypatch):
 
         def labeled_choice(screen, label):
             for line in screen.splitlines():
-                match = re.match(r"^\s*([\w-]+)\s*[.)\]:=-]\s*(.+)$", line)
+                match = re.match(r"^\s*([\w-]+)(?:\s*[.)\]:=-]\s*|\s+)(.+)$", line)
                 if match and re.search(label, match[2], re.I):
                     return match[1]
             pytest.fail(f"Show a labeled choice for {label!r}. Menu seen:\n{screen}")
 
         monkeypatch.setattr("builtins.input", choose)
-        try:
-            function(namespace, "main")()
-        except SystemExit as exit_request:
-            assert exit_request.code in (0, None), "Exit should end the program normally."
+        load_program(level, monkeypatch, direct=True)
         assert not pending, "The app exited before completing the session."
         return screens + [capsys.readouterr().out]
 

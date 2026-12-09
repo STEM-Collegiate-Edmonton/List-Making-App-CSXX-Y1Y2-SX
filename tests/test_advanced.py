@@ -15,13 +15,13 @@ def test_completing_items(advanced, function):
     assert completed == ["Check weather", "Charge laptop"], "Append it to the completed list."
 
 
-def test_viewing_lists(advanced, run_menu):
+def test_viewing_lists(run_menu):
     screens = run_menu(
-        advanced,
+        "advanced",
         ("add",), "Pack lunch", ("add",), "Charge laptop",
         ("check off|complete",), "0",
         ("display|view",), ("to.do|unfinished",),
-        ("display|view",), ("completed|finished",),
+        ("display|view",), (r"\b(?:completed|finished)\b",),
         ("exit",),
     )
     todo_view = screens[8]
@@ -36,7 +36,7 @@ def test_viewing_lists(advanced, run_menu):
 
 
 @pytest.mark.parametrize("invalid", ["word", "-1", "99"], ids=["text", "negative", "out-of-range"])
-def test_validation_and_error_handling(advanced, run_menu, invalid):
+def test_validation_and_error_handling(run_menu, invalid):
     def correct_index(screen, pending, choose):
         if "exit" in screen.lower():
             pending.appendleft("0")
@@ -44,10 +44,37 @@ def test_validation_and_error_handling(advanced, run_menu, invalid):
         return "0"
 
     screens = run_menu(
-        advanced, "invalid menu choice", ("add",), "Pack lunch",
+        "advanced", ("add",), "Pack lunch",
         ("add",), "Charge laptop", ("check off|complete",), invalid,
-        correct_index, ("display|view",), ("completed|finished",), ("exit",),
+        correct_index, ("display|view",), (r"\b(?:completed|finished)\b",), ("exit",),
     )
     assert "Pack lunch" in screens[-2] and "Charge laptop" not in screens[-2], (
         "Reject the invalid index, then complete only the item at the corrected index."
     )
+
+
+def test_invalid_menu_choice(run_menu):
+    run_menu("advanced", "invalid menu choice", ("exit",))
+
+
+def test_replacing_through_menu(run_menu):
+    screens = run_menu(
+        "advanced", ("add",), "Pack lunch", ("replace",), "0", "Wash dishes",
+        ("display|view",), (r"to.do|unfinished",), ("exit",),
+    )
+    assert "Wash dishes" in screens[-2] and "Pack lunch" not in screens[-2], (
+        "Display the replacement item in the to-do list."
+    )
+
+
+def test_undoing_completion(run_menu):
+    screens = run_menu(
+        "advanced", ("add",), "Pack lunch", ("add",), "Charge laptop",
+        ("check off|complete",), "0", ("undo",),
+        ("display|view",), ("to.do|unfinished",),
+        ("display|view",), (r"\b(?:completed|finished)\b",), ("exit",),
+    )
+    assert "Pack lunch" in screens[9] and "Charge laptop" in screens[9], (
+        "Undo should restore both items to the to-do list."
+    )
+    assert "Pack lunch" not in screens[-2], "Undo should also restore the completed list."
