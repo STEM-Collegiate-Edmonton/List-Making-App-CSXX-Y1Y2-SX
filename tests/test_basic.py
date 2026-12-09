@@ -17,7 +17,12 @@ def test_exiting(basic, run_menu):
     run_menu(basic, (r"\bexit\b",))
 
 
-def test_adding_and_removing_through_menu(basic, run_menu):
+def test_adding_through_menu(basic, run_menu):
+    screens = run_menu(basic, ("add",), "Paper", ("display",), ("exit",))
+    assert "Paper" in screens[-2], "Display the item the user added."
+
+
+def test_removing_through_menu(basic, run_menu):
     screens = run_menu(
         basic, ("add",), "Paper", ("add",), "Tape", ("remove",), "0",
         ("display",), ("exit",),
